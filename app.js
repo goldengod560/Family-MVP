@@ -1,9 +1,9 @@
-import { PLAYERS, resolveGameChecks } from './logic.mjs?v=0990';
-import { backend, isConfigured } from './api.mjs?v=0990';
-import { buildWeeklyReportFromSnapshot } from './report.mjs?v=0990';
+import { PLAYERS, resolveGameChecks } from './logic.mjs?v=09100';
+import { backend, isConfigured } from './api.mjs?v=09100';
+import { buildWeeklyReportFromSnapshot } from './report.mjs?v=09100';
 
 const SESSION_KEY='family-nfl-session-v06';
-const APP_VERSION='0.9.9';
+const APP_VERSION='0.9.10';
 const RESULT_DISMISS_PREFIX='family-nfl-result-seen';
 let session=loadSession();
 let state=null;
@@ -976,7 +976,7 @@ async function backgroundNFLRefresh(force=false){
   }
 }
 
-if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./service-worker.js?v=0990').catch(()=>{});
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./service-worker.js?v=09100').catch(()=>{});
 boot();
 setInterval(updateCountdownLabels,1000);
 setInterval(()=>backgroundStateRefresh(false),15000);

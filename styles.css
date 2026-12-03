@@ -734,11 +734,11 @@ th{
 /* v0.9.6 recovery transparency */
 .recovery-note{margin:14px 0;}
 
-/* v0.9.7 — mobile keyboard layout: fixed navigation stays hidden during typing.
+/* v0.9.10 — mobile keyboard layout: fixed navigation stays hidden during typing.
    The nav returns when the input loses focus; the browser may still scroll
    naturally so the focused field stays visible. */
 @media (max-width: 800px) {
-  body:has(input:focus, textarea:focus, select:focus) .nav {
+  body:has(input:focus, textarea:focus) .nav {
     display: none !important;
   }
 }
