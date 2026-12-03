@@ -13,8 +13,7 @@ async function rpc(name, body={}, timeoutMs=0){
       method:'POST',
       headers:{
         'content-type':'application/json',
-        'apikey': key,
-        'authorization': `Bearer ${key}`
+        'apikey': key
       },
       body: JSON.stringify(body),
       ...(controller ? {signal:controller.signal} : {})
@@ -33,6 +32,9 @@ async function rpc(name, body={}, timeoutMs=0){
   }catch(err){
     if(err?.name==='AbortError'){
       throw new Error('Connection timed out. Please try again.');
+    }
+    if(err instanceof TypeError && /fetch/i.test(String(err.message||''))){
+      throw new Error('Could not reach Supabase. Refresh the page and try again.');
     }
     throw err;
   }finally{

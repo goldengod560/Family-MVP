@@ -1,5 +1,5 @@
-const CACHE = 'family-nfl-picks-v0940';
-const ASSETS = ['./','./index.html','./styles.css?v=0940','./config.js?v=0940','./api.mjs?v=0940','./app.js?v=0940','./logic.mjs?v=0940','./report.mjs?v=0940','./manifest.webmanifest?v=0940'];
+const CACHE = 'family-nfl-picks-v0960';
+const ASSETS = ['./','./index.html','./styles.css?v=0960','./config.js?v=0960','./api.mjs?v=0960','./app.js?v=0960','./logic.mjs?v=0960','./report.mjs?v=0960','./manifest.webmanifest?v=0960'];
 
 self.addEventListener('install', event => {
   self.skipWaiting();

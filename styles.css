@@ -730,3 +730,6 @@ th{
 .self-missed-live .self-late-btn{
   margin-top:12px;
 }
+
+/* v0.9.6 recovery transparency */
+.recovery-note{margin:14px 0;}

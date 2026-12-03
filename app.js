@@ -1,9 +1,9 @@
-import { PLAYERS, resolveGameChecks } from './logic.mjs?v=0940';
-import { backend, isConfigured } from './api.mjs?v=0940';
-import { buildWeeklyReportFromSnapshot } from './report.mjs?v=0940';
+import { PLAYERS, resolveGameChecks } from './logic.mjs?v=0960';
+import { backend, isConfigured } from './api.mjs?v=0960';
+import { buildWeeklyReportFromSnapshot } from './report.mjs?v=0960';
 
 const SESSION_KEY='family-nfl-session-v06';
-const APP_VERSION='0.9.4';
+const APP_VERSION='0.9.6';
 const RESULT_DISMISS_PREFIX='family-nfl-result-seen';
 let session=loadSession();
 let state=null;
@@ -392,7 +392,7 @@ function rankedWeeklyChecks(counts){
 function weeklyLiveStandingsModel(){
   const currentWeek=Number(state?.currentWeek||1);
   const currentGames=state?.games||[];
-  const latestHistory=[...(state?.history||[])].sort((a,b)=>Number(b.week)-Number(a.week))[0]||null;
+  const latestHistory=[...(state?.history||[])].filter(h=>Number(h.week)>0).sort((a,b)=>Number(b.week)-Number(a.week))[0]||null;
   const firstKickoff=currentGames
     .map(g=>new Date(g.kickoff).getTime())
     .filter(Number.isFinite)
@@ -433,7 +433,7 @@ function weeklyLiveStandingsModel(){
 }
 
 function renderStandings(){
-  const latest=[...(state?.history||[])].sort((a,b)=>Number(b.week)-Number(a.week))[0];
+  const latest=[...(state?.history||[])].filter(h=>Number(h.week)>0).sort((a,b)=>Number(b.week)-Number(a.week))[0];
   const lb=latest?leaderboardForWeek(latest.week):(state?.standings||[]).map((x,i)=>({playerId:x.playerId,name:x.name,total:Number(x.total||0),rank:i+1,points:0,movement:null}));
 
   const live=weeklyLiveStandingsModel();
@@ -474,11 +474,15 @@ function renderOverrideLog(events,games,{history=false}={}){
   return `<div class="override-list">${events.map(o=>{const d=overrideDescription(o,games);const status=o.status==='active'?'ACTIVE':o.status==='used'?'USED':o.status==='expired'?'EXPIRED':'CANCELLED';return `<div class="override-card"><div class="row between"><b>⚠️ ${esc(d.p?.name||o.playerId)} · ${esc(d.type)}</b><span class="pill ${o.status==='active'?'warn':''}">${status}</span></div><div class="tiny override-meta">${esc(d.match)} · Authorized ${fmtClock(o.authorizedAt)}${o.usedAt?` · Submitted/edited ${fmtClock(o.usedAt)}`:''}</div>${o.status==='active'&&o.expiresAt?`<div class="override-countdown">Window closes in <b data-countdown-until="${esc(o.expiresAt)}" data-countdown-type="override">${fmtRemaining(new Date(o.expiresAt).getTime()-nowMs())}</b></div>`:''}${d.detail?`<div class="override-detail"><b>${esc(d.detail)}</b></div>`:''}${o.note?`<div class="tiny">Reason: ${esc(o.note)}</div>`:''}</div>`}).join('')}</div>`;
 }
 function renderHistory(){
-  const hist=state?.history||[];if(!hist.length)return shell(`<div class="title">History</div><div class="notice">Completed weeks will appear here automatically after all games are final and the week is scored.</div>`,'history');
+  const allHist=state?.history||[];
+  const hasRecoveryBaseline=allHist.some(h=>Number(h.week)===0);
+  const hist=allHist.filter(h=>Number(h.week)>0);
+  const recoveryNote=hasRecoveryBaseline?`<div class="notice warn recovery-note"><b>Recovered season.</b> Your confirmed standings through Week 12 were restored after the old database was lost. Detailed game-by-game history from before the recovery is shown only where it can be recovered accurately.</div>`:'';
+  if(!hist.length)return shell(`<div class="title">History</div>${recoveryNote}<div class="notice">New completed weeks will appear here automatically after all games are final and the week is scored.</div>`,'history');
   const selected=hist.find(h=>String(h.week)===String(historyWeek))||hist[0];historyWeek=selected.week;
   const scoreMap=Object.fromEntries((selected.scores||[]).map(s=>[s.playerId,s])),lb=leaderboardForWeek(selected.week);
   const games=(selected.games||[]).map(g=>{const checks=checksForHistoryGame(g);return `<div class="game history-game"><div class="game-head"><span>FINAL</span><span>${esc(g.away)} @ ${esc(g.home)}</span></div><div class="history-score"><span>${esc(g.awayName)} <b>${g.awayScore}</b></span><span>${esc(g.homeName)} <b>${g.homeScore}</b></span></div><div class="divider"></div>${PLAYERS.map(p=>{const x=(g.picks||[]).find(q=>q.playerId===p.id);return `<div class="history-pick row between"><span>${p.name}${checks[p.id]?' ✅':''}${x?.lateOverride?' ⚠️':''}</span><b>${x?`${esc(x.team)} by ${x.margin}`:'No pick'}</b></div>`}).join('')}</div>`}).join('');
-  return shell(`<div class="row between"><div><div class="title">History</div><div class="sub">Everyone can review every completed week.</div></div><span class="pill">${selected.overrideCount||0} override${Number(selected.overrideCount||0)===1?'':'s'}</span></div><div class="week-tabs">${hist.map(h=>`<button class="week-chip ${String(h.week)===String(selected.week)?'active':''}" data-history-week="${h.week}">Week ${h.week}</button>`).join('')}</div><div class="card"><div class="row between"><b>Week ${selected.week} leaderboard</b><span class="pill">×${selected.multiplier||1}</span></div><table><thead><tr><th>#</th><th></th><th>Player</th><th class="right">Checks</th><th class="right">Week</th><th class="right">Total</th></tr></thead><tbody>${lb.map(x=>`<tr><td>${x.rank}</td><td class="movement ${movementClass(x.movement)}">${movementText(x.movement)}</td><td>${x.name}</td><td class="right">${scoreMap[x.playerId]?.checks||0}</td><td class="right">+${x.points}</td><td class="right"><b>${x.total}</b></td></tr>`).join('')}</tbody></table></div><div class="section-title">Every game</div>${games}<div class="section-title">Override details</div>${renderOverrideLog(selected.overrides||[],selected.games||[],{history:true})}`,'history');
+  return shell(`<div class="row between"><div><div class="title">History</div><div class="sub">Everyone can review every completed week.</div></div><span class="pill">${selected.overrideCount||0} override${Number(selected.overrideCount||0)===1?'':'s'}</span></div>${recoveryNote}<div class="week-tabs">${hist.map(h=>`<button class="week-chip ${String(h.week)===String(selected.week)?'active':''}" data-history-week="${h.week}">Week ${h.week}</button>`).join('')}</div><div class="card"><div class="row between"><b>Week ${selected.week} leaderboard</b><span class="pill">×${selected.multiplier||1}</span></div><table><thead><tr><th>#</th><th></th><th>Player</th><th class="right">Checks</th><th class="right">Week</th><th class="right">Total</th></tr></thead><tbody>${lb.map(x=>`<tr><td>${x.rank}</td><td class="movement ${movementClass(x.movement)}">${movementText(x.movement)}</td><td>${x.name}</td><td class="right">${scoreMap[x.playerId]?.checks||0}</td><td class="right">+${x.points}</td><td class="right"><b>${x.total}</b></td></tr>`).join('')}</tbody></table></div><div class="section-title">Every game</div>${games}<div class="section-title">Override details</div>${renderOverrideLog(selected.overrides||[],selected.games||[],{history:true})}`,'history');
 }
 function renderPredictions(){
   const locked=state.currentWeek>state.predictionLockWeek,pr=state.predictions||{},c=pr.conference||[],s=pr.superBowl||[];
@@ -752,7 +756,7 @@ async function backgroundNFLRefresh(force=false){
   }
 }
 
-if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./service-worker.js?v=0940').catch(()=>{});
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./service-worker.js?v=0960').catch(()=>{});
 boot();
 setInterval(updateCountdownLabels,1000);
 setInterval(()=>backgroundStateRefresh(false),15000);
