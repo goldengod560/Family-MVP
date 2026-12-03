@@ -1,9 +1,9 @@
-import { PLAYERS, resolveGameChecks } from './logic.mjs?v=0960';
-import { backend, isConfigured } from './api.mjs?v=0960';
-import { buildWeeklyReportFromSnapshot } from './report.mjs?v=0960';
+import { PLAYERS, resolveGameChecks } from './logic.mjs?v=0990';
+import { backend, isConfigured } from './api.mjs?v=0990';
+import { buildWeeklyReportFromSnapshot } from './report.mjs?v=0990';
 
 const SESSION_KEY='family-nfl-session-v06';
-const APP_VERSION='0.9.6';
+const APP_VERSION='0.9.9';
 const RESULT_DISMISS_PREFIX='family-nfl-result-seen';
 let session=loadSession();
 let state=null;
@@ -23,6 +23,9 @@ let lastNflRefreshAt=0;
 let reportRetryAt=0;
 const detailOpenState=new Map();
 const pickSaveTimers=new Map();
+const pickSaveQueues=new Map();
+let predictionDraft=null; // Only the user's own editable playoff bracket; never other players' picks.
+
 
 function detailOpenAttr(key,defaultOpen=false){
   const isOpen=detailOpenState.has(key)?detailOpenState.get(key):defaultOpen;
@@ -35,7 +38,7 @@ function captureDetailOpenState(){
 }
 
 function loadSession(){try{return JSON.parse(localStorage.getItem(SESSION_KEY)||'null')}catch{return null}}
-function saveSession(){if(session)localStorage.setItem(SESSION_KEY,JSON.stringify(session));else localStorage.removeItem(SESSION_KEY)}
+function saveSession(){if(session)localStorage.setItem(SESSION_KEY,JSON.stringify(session));else localStorage.removeItem(SESSION_KEY);if(!session)predictionDraft=null;}
 function viewer(){return state?.viewer||null}
 function playerById(id){return (state?.players||PLAYERS).find(p=>p.id===id)}
 function esc(s=''){return String(s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
@@ -201,11 +204,34 @@ function startCelebrationTimer(){
   celebrationTimer=setTimeout(()=>{celebrationTimer=null;if(celebration){celebration.stage='leaderboard';render();}},4000);
 }
 
+// v0.9.9: Keep game cards in a deterministic order after every database
+// refresh. The database sorts only by kickoff; multiple NFL games share the
+// same kickoff, so their relative order can otherwise vary between queries.
+// Do not use incoming ESPN feed position, score, status, or team record as a
+// sort key: those may change during live updates.
+function compareScheduleGames(a,b){
+  const timeA=Date.parse(a?.kickoff||'');
+  const timeB=Date.parse(b?.kickoff||'');
+  const millisA=Number.isFinite(timeA)?timeA:Number.POSITIVE_INFINITY;
+  const millisB=Number.isFinite(timeB)?timeB:Number.POSITIVE_INFINITY;
+  if(millisA!==millisB)return millisA-millisB;
+  // Team abbreviations are constant within a given scheduled matchup.
+  const teamsA=`${String(a?.away||'').toUpperCase()}|${String(a?.home||'').toUpperCase()}`;
+  const teamsB=`${String(b?.away||'').toUpperCase()}|${String(b?.home||'').toUpperCase()}`;
+  if(teamsA!==teamsB)return teamsA<teamsB?-1:1;
+  // If the same matchup somehow appears twice, use its permanent game ID.
+  const idA=String(a?.id||''),idB=String(b?.id||'');
+  return idA===idB?0:(idA<idB?-1:1);
+}
+
 async function loadSnapshot(){
   if(!session?.token)return;
   try{
     state=await backend.snapshot(session.token);
     if(!state?.viewer)throw new Error('Invalid session.');
+    // Normalize the order once for every screen (Picks, Commish, etc.).
+    // Sorting a copy avoids mutating any API response that might be reused.
+    if(Array.isArray(state.games))state.games=[...state.games].sort(compareScheduleGames);
     if(state.serverNow)serverOffsetMs=new Date(state.serverNow).getTime()-Date.now();
     session.playerId=state.viewer.id;saveSession();hydrateDrafts();syncCelebrationFromState();
     maybeSendWeeklyEmail().catch(()=>{});
@@ -218,12 +244,28 @@ function hydrateDrafts(){
   for(const g of state?.games||[]){
     const p=ownPick(g.id);
     const existing=drafts[g.id]||{};
-    drafts[g.id]={
-      team:p?.team||existing.team||'',
-      margin:p?.margin??existing.margin??'',
-      saved:Boolean(p?.team&&Number(p?.margin)>0)
-    };
+    // A server refresh can happen while a margin or team change is still saving.
+    // Keep the unsaved local edit rather than replacing it with the older stored pick.
+    const serverMatches=Boolean(p && existing.team===p.team &&
+      Number(existing.margin)===Number(p.margin));
+    if(existing.dirty && !serverMatches){
+      drafts[g.id]={...existing,saved:false};
+    }else{
+      drafts[g.id]={
+        team:p?.team||existing.team||'',
+        margin:p?.margin??existing.margin??'',
+        saved:Boolean(p?.team&&Number(p?.margin)>0),
+        dirty:false,
+        revision:Number(existing.revision||0)
+      };
+    }
   }
+}
+function markDraftChanged(gid){
+  const d=drafts[gid]||(drafts[gid]={});
+  d.dirty=true;
+  d.saved=false;
+  d.revision=Number(d.revision||0)+1;
 }
 
 async function fetchEspnGames(requestedWeek=null){
@@ -253,7 +295,9 @@ async function syncSchedule({quiet=false,retry=true}={}){
       if(retry)return syncSchedule({quiet,retry:false});
       return render();
     }
+    if(!synced?.ok)throw new Error(synced?.error||'Could not save the NFL schedule.');
     const finish=await backend.finishAndAdvanceWeek(session.token);
+    if(!finish?.ok)throw new Error(finish?.error||'Could not verify weekly scoring.');
     lastScheduleSource='NFL live feed';
     await loadSnapshot();
     const newWeek=Number(state.currentWeek||requestedWeek);
@@ -326,7 +370,7 @@ function renderPicks(){
       ? `<div class="notice spoiler-lock mini"><b>🔒 Score hidden.</b> The live score and everyone else’s picks stay hidden until your authorized late pick is saved.</div>`
       : g.final
         ? `<div class="score-line final">FINAL · ${g.away} ${g.awayScore} · ${g.home} ${g.homeScore}</div>`
-        : (g.status==='in'&&Number.isFinite(Number(g.awayScore))&&Number.isFinite(Number(g.homeScore))
+        : (g.status==='in'&&g.awayScore!=null&&g.homeScore!=null&&Number.isFinite(Number(g.awayScore))&&Number.isFinite(Number(g.homeScore))
             ? `<div class="score-line live">LIVE · ${g.away} ${g.awayScore} · ${g.home} ${g.homeScore}</div>`
             : '');
     const rec=(name,abbr,record)=>`${esc(name)}<span class="record-line">${esc(abbr)}${record?` · ${esc(record)}`:''}</span>`;
@@ -484,10 +528,114 @@ function renderHistory(){
   const games=(selected.games||[]).map(g=>{const checks=checksForHistoryGame(g);return `<div class="game history-game"><div class="game-head"><span>FINAL</span><span>${esc(g.away)} @ ${esc(g.home)}</span></div><div class="history-score"><span>${esc(g.awayName)} <b>${g.awayScore}</b></span><span>${esc(g.homeName)} <b>${g.homeScore}</b></span></div><div class="divider"></div>${PLAYERS.map(p=>{const x=(g.picks||[]).find(q=>q.playerId===p.id);return `<div class="history-pick row between"><span>${p.name}${checks[p.id]?' ✅':''}${x?.lateOverride?' ⚠️':''}</span><b>${x?`${esc(x.team)} by ${x.margin}`:'No pick'}</b></div>`}).join('')}</div>`}).join('');
   return shell(`<div class="row between"><div><div class="title">History</div><div class="sub">Everyone can review every completed week.</div></div><span class="pill">${selected.overrideCount||0} override${Number(selected.overrideCount||0)===1?'':'s'}</span></div>${recoveryNote}<div class="week-tabs">${hist.map(h=>`<button class="week-chip ${String(h.week)===String(selected.week)?'active':''}" data-history-week="${h.week}">Week ${h.week}</button>`).join('')}</div><div class="card"><div class="row between"><b>Week ${selected.week} leaderboard</b><span class="pill">×${selected.multiplier||1}</span></div><table><thead><tr><th>#</th><th></th><th>Player</th><th class="right">Checks</th><th class="right">Week</th><th class="right">Total</th></tr></thead><tbody>${lb.map(x=>`<tr><td>${x.rank}</td><td class="movement ${movementClass(x.movement)}">${movementText(x.movement)}</td><td>${x.name}</td><td class="right">${scoreMap[x.playerId]?.checks||0}</td><td class="right">+${x.points}</td><td class="right"><b>${x.total}</b></td></tr>`).join('')}</tbody></table></div><div class="section-title">Every game</div>${games}<div class="section-title">Override details</div>${renderOverrideLog(selected.overrides||[],selected.games||[],{history:true})}`,'history');
 }
-function renderPredictions(){
-  const locked=state.currentWeek>state.predictionLockWeek,pr=state.predictions||{},c=pr.conference||[],s=pr.superBowl||[];
-  return shell(`<div class="title">Week 12 Predictions</div><div class="notice ${locked?'warn':''}">${locked?'Predictions are locked after Week 12 unless Yasin uses a commissioner override.':'You can edit these anytime through Week 12.'}</div><div class="card"><div class="section-title">Conference Championship · +2 each</div><p class="sub">Choose 4 teams, separated by commas.</p><textarea id="confPred" rows="4" class="text-area" ${locked?'disabled':''}>${esc(c.join(', '))}</textarea><div class="section-title">Super Bowl · +3 each</div><p class="sub">Choose 2 teams, separated by commas.</p><textarea id="sbPred" rows="2" class="text-area" ${locked?'disabled':''}>${esc(s.join(', '))}</textarea>${!locked?`<button class="btn" style="margin-top:14px" data-act="save-predictions" ${busy?'disabled':''}>Save Predictions</button>`:''}</div>`,'predictions');
+// 32 established NFL teams, grouped by conference. The stored API format is
+// still two string arrays: four conference finalists and two Super Bowl teams.
+// v0.9.8 uses standard three-letter NFL codes instead of free-form names.
+const PLAYOFF_TEAMS={
+  AFC:[
+    ['BAL','Baltimore Ravens'],['BUF','Buffalo Bills'],['CIN','Cincinnati Bengals'],
+    ['CLE','Cleveland Browns'],['DEN','Denver Broncos'],['HOU','Houston Texans'],
+    ['IND','Indianapolis Colts'],['JAX','Jacksonville Jaguars'],['KC','Kansas City Chiefs'],
+    ['LV','Las Vegas Raiders'],['LAC','Los Angeles Chargers'],['MIA','Miami Dolphins'],
+    ['NE','New England Patriots'],['NYJ','New York Jets'],['PIT','Pittsburgh Steelers'],
+    ['TEN','Tennessee Titans']
+  ],
+  NFC:[
+    ['ARI','Arizona Cardinals'],['ATL','Atlanta Falcons'],['CAR','Carolina Panthers'],
+    ['CHI','Chicago Bears'],['DAL','Dallas Cowboys'],['DET','Detroit Lions'],
+    ['GB','Green Bay Packers'],['LAR','Los Angeles Rams'],['MIN','Minnesota Vikings'],
+    ['NO','New Orleans Saints'],['NYG','New York Giants'],['PHI','Philadelphia Eagles'],
+    ['SF','San Francisco 49ers'],['SEA','Seattle Seahawks'],['TB','Tampa Bay Buccaneers'],
+    ['WSH','Washington Commanders']
+  ]
+};
+const ALL_PLAYOFF_TEAMS=[...PLAYOFF_TEAMS.AFC,...PLAYOFF_TEAMS.NFC];
+const PLAYOFF_ABBREVIATIONS=new Set(ALL_PLAYOFF_TEAMS.map(t=>t[0]));
+function normalizePlayoffTeam(value){
+  const raw=String(value||'').trim();
+  const found=ALL_PLAYOFF_TEAMS.find(([code,name])=>
+    code.toLowerCase()===raw.toLowerCase()||name.toLowerCase()===raw.toLowerCase()
+  );
+  return found?.[0]||'';
 }
+function initPredictionDraft(){
+  // Do not discard unsaved edits when a background state refresh rerenders.
+  if(predictionDraft?.dirty)return;
+  const pr=state?.predictions||{};
+  const c=(Array.isArray(pr.conference)?pr.conference:[]).map(normalizePlayoffTeam);
+  const sb=(Array.isArray(pr.superBowl)?pr.superBowl:[]).map(normalizePlayoffTeam);
+  const afc=c.filter(code=>PLAYOFF_TEAMS.AFC.some(t=>t[0]===code)).slice(0,2);
+  const nfc=c.filter(code=>PLAYOFF_TEAMS.NFC.some(t=>t[0]===code)).slice(0,2);
+  predictionDraft={
+    AFC:[afc[0]||'',afc[1]||''],
+    NFC:[nfc[0]||'',nfc[1]||''],
+    superBowl:[sb.find(x=>afc.includes(x))||'',sb.find(x=>nfc.includes(x))||''],
+    dirty:false
+  };
+}
+function predSelectOptions(conference,value,other='',finalistsOnly=false){
+  const members=finalistsOnly
+    ? (predictionDraft?.[conference]||[]).filter(Boolean).map(code=>PLAYOFF_TEAMS[conference].find(t=>t[0]===code)).filter(Boolean)
+    : PLAYOFF_TEAMS[conference];
+  return `<option value="">${finalistsOnly?'Select your finalist':'Choose an NFL team'}</option>`+
+    members.map(([code,name])=>`<option value="${code}" ${code===value?'selected':''} ${code===other?'disabled':''}>${esc(name)}</option>`).join('');
+}
+function renderConferenceBracket(conference,locked){
+  const values=predictionDraft[conference];
+  const pick=(slot)=>`<label class="playoff-choice">
+    <span class="playoff-slot">${slot===0?'TEAM 1':'TEAM 2'}</span>
+    <select class="playoff-select" data-conf="${conference}" data-conf-slot="${slot}" aria-label="${conference} conference team ${slot+1}" ${locked?'disabled':''}>
+      ${predSelectOptions(conference,values[slot],values[1-slot])}
+    </select>
+  </label>`;
+  return `<section class="playoff-conference playoff-${conference.toLowerCase()}">
+    <div class="playoff-conf-heading"><span class="playoff-conf-tag">${conference}</span><div>
+      <div class="playoff-conf-title">${conference} Championship</div>
+      <div class="playoff-conf-sub">Pick both teams · +2 each correct</div></div></div>
+    <div class="playoff-match">${pick(0)}<div class="playoff-vs">VS</div>${pick(1)}</div>
+  </section>`;
+}
+function renderPredictions(){
+  initPredictionDraft();
+  const configuredWeek=Number(state.predictionLockWeek||12);
+  const locked=Number(state.currentWeek)>configuredWeek;
+  const needsSqlFix=configuredWeek!==16;
+  const afc=predictionDraft.AFC,nfc=predictionDraft.NFC,sb=predictionDraft.superBowl;
+  const chosen=[...afc,...nfc,...sb].filter(Boolean).length;
+  const sbPick=(conference,index)=>`<label class="playoff-choice super-bowl-choice">
+    <span class="playoff-slot">${conference} CHAMPION</span>
+    <select class="playoff-select" data-sb-slot="${index}" data-sb-conf="${conference}" aria-label="Super Bowl ${conference} representative" ${locked?'disabled':''}>
+      ${predSelectOptions(conference,sb[index],'',true)}
+    </select>
+  </label>`;
+  const notice=needsSqlFix
+    ? `The database still locks predictions after Week ${configuredWeek}. Run the included Week 16 Supabase SQL patch before saving this bracket.`
+    : locked
+      ? `Predictions closed after Week 16. Your saved bracket is read-only.`
+      : `Your playoff picks are open through Week 16. You can change them until Week 17 becomes active.`;
+  return shell(`<div class="playoff-page">
+    <div class="playoff-hero"><div class="playoff-eyebrow">2026 NFL • PLAYOFF BRACKET</div>
+      <div class="title">Week 16 Predictions</div>
+      <p class="playoff-intro">Build your postseason bracket. Pick the four conference finalists, then choose who advances to the Super Bowl.</p>
+      <div class="playoff-scoring"><span>CONFERENCE <b>+2</b> / correct team</span><span>SUPER BOWL <b>+3</b> / correct team</span></div>
+    </div>
+    <div class="notice ${needsSqlFix?'warn':locked?'warn':'good-note'}">${notice}</div>
+    <div class="row between playoff-step-heading"><div><div class="playoff-stepnum">ROUND 01</div><div class="section-title">Conference Championships</div></div><span class="pill">4 picks</span></div>
+    <div class="playoff-conferences">${renderConferenceBracket('AFC',locked)}${renderConferenceBracket('NFC',locked)}</div>
+    <div class="playoff-advance" aria-hidden="true"><span></span><div>WINNERS ADVANCE <b>↓</b></div><span></span></div>
+    <div class="row between playoff-step-heading"><div><div class="playoff-stepnum">ROUND 02</div><div class="section-title">Super Bowl Matchup</div></div><span class="pill">2 picks</span></div>
+    <section class="playoff-super-bowl"><div class="playoff-trophy" aria-hidden="true">🏆</div><div class="playoff-super-title">THE CHAMPIONSHIP</div>
+      <p class="playoff-super-sub">Select one team from your AFC picks and one from your NFC picks.</p>
+      <div class="playoff-super-choices">${sbPick('AFC',0)}<div class="playoff-vs">VS</div>${sbPick('NFC',1)}</div>
+    </section>
+    <div class="playoff-action"><span class="playoff-progress">${chosen} / 6 selections</span>
+      ${!locked?`<button class="btn playoff-save" data-act="save-predictions" ${busy||needsSqlFix?'disabled':''}>Save My Bracket</button>`:'<span class="playoff-locked">Predictions locked</span>'}
+      ${predictionDraft.dirty?'<div class="playoff-unsaved">Not saved yet — tap Save My Bracket.</div>':''}
+      ${needsSqlFix?'<p class="tiny">This screen is ready, but Supabase must be updated to accept Week 16 predictions.</p>':''}
+    </div>
+  </div>`,'predictions');
+}
+
 function statusRows(){
   return PLAYERS.map(p=>{
     const x=progressFor(p.id),complete=Number(x.picked)===Number(x.total)&&Number(x.total)>0,isSubmitted=submitted(p.id);
@@ -568,22 +716,42 @@ async function saveDraft(gid,{quiet=false}={}){
   const d=drafts[gid];
   if(!d?.team||!(Number(d.margin)>=1&&Number(d.margin)<=99))return false;
   if(!quiet)setBusy(true);
-  try{
-    const r=await backend.setPick(session.token,gid,d.team,Number(d.margin));
+  // Serialize writes for the same game. A slow request for margin 3 must never
+  // overwrite a more recent change to margin 10 or another team.
+  const previous=pickSaveQueues.get(gid)||Promise.resolve();
+  const task=previous.catch(()=>{}).then(async()=>{
+    if(!draftDiffersFromSaved(gid))return true;
+    const current=drafts[gid];
+    if(!current?.team||!(Number(current.margin)>=1&&Number(current.margin)<=99))return false;
+    const desired={team:current.team,margin:Number(current.margin)};
+    const revision=Number(current.revision||0);
+    const r=await backend.setPick(session.token,gid,desired.team,desired.margin);
     if(!r?.ok)throw new Error(r?.error||'Pick could not be saved.');
     await loadSnapshot();
     const saved=ownPick(gid);
-    if(!saved||saved.team!==d.team||Number(saved.margin)!==Number(d.margin)){
+    if(!saved||saved.team!==desired.team||Number(saved.margin)!==desired.margin){
       throw new Error('The pick did not verify after saving. Please try again.');
     }
-    drafts[gid]={team:saved.team,margin:saved.margin,saved:true};
+    // Preserve an edit typed after the request started; schedule its own save.
+    const latest=drafts[gid];
+    if(latest && Number(latest.revision||0)===revision &&
+       latest.team===desired.team && Number(latest.margin)===desired.margin){
+      drafts[gid]={team:saved.team,margin:saved.margin,saved:true,dirty:false,revision};
+    }else if(latest?.dirty && draftDiffersFromSaved(gid)){
+      scheduleDraftSave(gid,0);
+    }
     if(r.lateOverride)toast('Late pick saved. This game is locked again.');
     return true;
+  });
+  pickSaveQueues.set(gid,task);
+  try{
+    return await task;
   }catch(e){
     toast(e.message||String(e));
     await loadSnapshot().catch(()=>{});
     return false;
   }finally{
+    if(pickSaveQueues.get(gid)===task)pickSaveQueues.delete(gid);
     if(!quiet){busy=false;render();}
   }
 }
@@ -611,10 +779,17 @@ async function flushPendingDrafts(){
   }
   for(const g of state?.games||[]){
     if(isGameLocked(g))continue;
+    const inFlight=pickSaveQueues.get(g.id);
+    if(inFlight){
+      try{await inFlight;}catch{return false;}
+    }
     if(draftDiffersFromSaved(g.id)){
       const ok=await saveDraft(g.id,{quiet:true});
       if(!ok)return false;
     }
+    const lastSave=pickSaveQueues.get(g.id);
+    if(lastSave){try{await lastSave;}catch{return false;}}
+    if(draftDiffersFromSaved(g.id))return false;
   }
   await loadSnapshot();
   return true;
@@ -626,11 +801,31 @@ function bind(){
   document.querySelectorAll('[data-player]').forEach(b=>b.onclick=()=>pinModal(PLAYERS.find(p=>p.id===b.dataset.player)));
   document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{screen=b.dataset.nav;render()});
   document.querySelectorAll('[data-history-week]').forEach(b=>b.onclick=()=>{historyWeek=b.dataset.historyWeek;render()});
+  document.querySelectorAll('[data-conf]').forEach(select=>select.onchange=()=>{
+    const conf=select.dataset.conf,slot=Number(select.dataset.confSlot),value=select.value;
+    if(!predictionDraft||!['AFC','NFC'].includes(conf)||![0,1].includes(slot))return;
+    if(value && predictionDraft[conf][1-slot]===value){toast('Choose two different teams for this championship.');return;}
+    predictionDraft[conf][slot]=value;
+    // Only chosen conference finalists may advance to the Super Bowl.
+    const sbIndex=conf==='AFC'?0:1;
+    if(!predictionDraft[conf].includes(predictionDraft.superBowl[sbIndex]))predictionDraft.superBowl[sbIndex]='';
+    predictionDraft.dirty=true;
+    render();
+  });
+  document.querySelectorAll('[data-sb-slot]').forEach(select=>select.onchange=()=>{
+    if(!predictionDraft)return;
+    const slot=Number(select.dataset.sbSlot),conference=slot===0?'AFC':'NFC';
+    if(![0,1].includes(slot))return;
+    if(select.value&&!predictionDraft[conference].includes(select.value))return;
+    predictionDraft.superBowl[slot]=select.value;
+    predictionDraft.dirty=true;
+    render();
+  });
   document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=async()=>{
     const [gid,team]=b.dataset.pick.split('|');
     drafts[gid]||={};
     drafts[gid].team=team;
-    drafts[gid].saved=false;
+    markDraftChanged(gid);
     render();
     if(Number(drafts[gid].margin)>=1&&Number(drafts[gid].margin)<=99){
       await saveDraft(gid,{quiet:true});
@@ -642,18 +837,22 @@ function bind(){
     const capture=()=>{
       const gid=i.dataset.margin;
       drafts[gid]||={};
-      drafts[gid].margin=Number(i.value);
-      drafts[gid].saved=false;
+      drafts[gid].margin=i.value===''?'':Number(i.value);
+      markDraftChanged(gid);
       if(Number(i.value)>=1&&Number(i.value)<=99)scheduleDraftSave(gid,650);
+      else if(pickSaveTimers.has(gid)){
+        clearTimeout(pickSaveTimers.get(gid));
+        pickSaveTimers.delete(gid);
+      }
     };
     const commit=async()=>{
       if(committing)return;
       committing=true;
       const gid=i.dataset.margin;
       if(pickSaveTimers.has(gid)){clearTimeout(pickSaveTimers.get(gid));pickSaveTimers.delete(gid);}
-      capture();
+      if(String(drafts[gid]?.margin??'')!==String(i.value))capture();
       try{
-        if(draftDiffersFromSaved(gid))await saveDraft(gid,{quiet:true});
+        if(draftDiffersFromSaved(gid)||pickSaveQueues.has(gid))await saveDraft(gid,{quiet:true});
       }finally{
         committing=false;
         setTimeout(()=>{if(!document.querySelector('input:focus,textarea:focus,select:focus,.modal'))render();},0);
@@ -683,7 +882,7 @@ function bind(){
   document.querySelectorAll('[data-result-history]').forEach(b=>b.onclick=()=>dismissCelebration(true));
   document.querySelectorAll('[data-act]').forEach(b=>b.onclick=async()=>{
     const a=b.dataset.act;
-    if(a==='logout'){try{await backend.logout(session.token)}catch{}session=null;drafts={};state=null;celebration=null;saveSession();screen='home';render();return;}
+    if(a==='logout'){try{await backend.logout(session.token)}catch{}session=null;predictionDraft=null;drafts={};state=null;celebration=null;saveSession();screen='home';render();return;}
     if(a==='refresh-schedule'){setBusy(true);await syncSchedule({quiet:false});busy=false;render();return;}
     if(a==='submit-week'){setBusy(true);try{
       const flushed=await flushPendingDrafts();
@@ -693,7 +892,28 @@ function bind(){
       await loadSnapshot();
       submissionToast();
     }catch(e){toast(e.message||String(e))}finally{busy=false;render()}return;}
-    if(a==='save-predictions'){const split=v=>v.split(',').map(x=>x.trim()).filter(Boolean),c=split(document.querySelector('#confPred').value),s=split(document.querySelector('#sbPred').value);setBusy(true);try{const r=await backend.savePredictions(session.token,c,s);if(!r?.ok)throw new Error(r?.error||'Could not save predictions.');await loadSnapshot();toast('Predictions saved.');}catch(e){toast(e.message||String(e))}finally{busy=false;render()}return;}
+    if(a==='save-predictions'){
+      initPredictionDraft();
+      const pd=predictionDraft;
+      const c=[...pd.AFC,...pd.NFC],s=[...pd.superBowl];
+      if(c.some(x=>!x)||s.some(x=>!x))return toast('Select all four conference teams and both Super Bowl teams.');
+      if(new Set(c).size!==4)return toast('Each conference team must be different.');
+      if(!pd.AFC.includes(s[0])||!pd.NFC.includes(s[1]))return toast('Super Bowl teams must come from your championship picks.');
+      if(Number(state.currentWeek)>Number(state.predictionLockWeek||12))return toast('The prediction deadline has passed.');
+      setBusy(true);
+      try{
+        const r=await backend.savePredictions(session.token,c,s);
+        if(!r?.ok)throw new Error(r?.error||'Could not save predictions.');
+        await loadSnapshot();
+        const saved=state?.predictions||{};
+        if(JSON.stringify(saved.conference)!==JSON.stringify(c)||JSON.stringify(saved.superBowl)!==JSON.stringify(s))
+          throw new Error('Server did not confirm the bracket. Please try saving again.');
+        predictionDraft=null;
+        toast('Your playoff bracket was saved successfully.');
+      }catch(e){toast(e.message||String(e));}
+      finally{busy=false;render();}
+      return;
+    }
     if(a==='reset-pin'){const n=prompt('Reset whose PIN? Yasin, Yezan, Samer, or Limar'),p=PLAYERS.find(x=>x.name.toLowerCase()===String(n||'').trim().toLowerCase());if(!p)return toast('Player not found.');if(!confirm(`Reset ${p.name}'s PIN? They will create a new 4-digit PIN next login.`))return;setBusy(true);try{const r=await backend.resetPin(session.token,p.id);if(!r?.ok)throw new Error(r?.error||'PIN reset failed.');toast(`${p.name}'s PIN was reset.`);if(p.id===viewer().id){session=null;drafts={};state=null;saveSession();screen='home';}}catch(e){toast(e.message||String(e))}finally{busy=false;render()}return;}
   });
 }
@@ -756,7 +976,7 @@ async function backgroundNFLRefresh(force=false){
   }
 }
 
-if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./service-worker.js?v=0960').catch(()=>{});
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./service-worker.js?v=0990').catch(()=>{});
 boot();
 setInterval(updateCountdownLabels,1000);
 setInterval(()=>backgroundStateRefresh(false),15000);

@@ -733,3 +733,69 @@ th{
 
 /* v0.9.6 recovery transparency */
 .recovery-note{margin:14px 0;}
+
+/* v0.9.7 — mobile keyboard layout: fixed navigation stays hidden during typing.
+   The nav returns when the input loses focus; the browser may still scroll
+   naturally so the focused field stays visible. */
+@media (max-width: 800px) {
+  body:has(input:focus, textarea:focus, select:focus) .nav {
+    display: none !important;
+  }
+}
+
+
+/* v0.9.8 — tournament-style Week 16 predictions */
+.playoff-page{padding-bottom:8px}
+.playoff-hero{padding:18px 18px 16px;background:linear-gradient(135deg,#f2e8d5,#faf6ee);border:1px solid #bda97e;border-radius:19px}
+.playoff-eyebrow,.playoff-stepnum{font-size:.7rem;font-weight:900;letter-spacing:.15em;color:#856e3e}
+.playoff-hero .title{font-size:1.65rem;color:#171717;margin:6px 0}
+.playoff-intro{font-size:.92rem;line-height:1.52;color:#61594d;margin:8px 0 12px}
+.playoff-scoring{display:flex;flex-wrap:wrap;gap:8px}
+.playoff-scoring span{border:1px solid #cfbd94;background:#fffaf0;color:#4d4433;border-radius:999px;padding:7px 10px;font-size:.72rem;font-weight:700}
+.playoff-scoring b{color:#8e6c28;font-size:.9rem}
+.playoff-step-heading{margin:23px 0 10px}
+.playoff-step-heading .section-title{margin:4px 0;font-size:1.15rem;color:#1d1a16}
+.playoff-conferences{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.playoff-conference{border:1px solid #bba980;border-radius:19px;background:#f7f1e5;padding:17px;min-width:0;box-shadow:0 8px 18px rgba(86,65,28,.06)}
+.playoff-conf-heading{display:flex;gap:10px;align-items:center;margin-bottom:17px}
+.playoff-conf-tag{display:grid;place-items:center;flex:0 0 45px;width:45px;height:45px;background:#282520;color:#f4e4c0;border-radius:13px;font-size:.76rem;font-weight:900;letter-spacing:.03em}
+.playoff-nfc .playoff-conf-tag{background:#94794c;color:#fff}
+.playoff-conf-title{font-size:1.01rem;font-weight:900;color:#28231e}
+.playoff-conf-sub{font-size:.75rem;color:#776b5b;margin-top:4px}
+.playoff-match{position:relative;padding:0 0 2px}
+.playoff-choice{display:block;min-width:0}
+.playoff-slot{display:block;margin:0 0 6px 2px;color:#82745b;font-size:.65rem;letter-spacing:.11em;font-weight:900}
+.playoff-select{width:100%;max-width:100%;min-height:49px;border-radius:12px;background:#fffdfa;border:1.5px solid #baa77e;color:#2a2620;font-size:.86rem;font-weight:750;padding:10px 34px 10px 10px;outline-offset:2px;appearance:none;background-image:linear-gradient(45deg,transparent 50%,#8d7751 50%),linear-gradient(135deg,#8d7751 50%,transparent 50%);background-position:calc(100% - 18px) 52%,calc(100% - 12px) 52%;background-size:6px 6px,6px 6px;background-repeat:no-repeat}
+.playoff-select:focus{border-color:#ac8b4d;outline:2px solid #e5d19c}
+.playoff-select:disabled{background-color:#eee8dc;color:#756c5b;opacity:.75}
+.playoff-vs{text-align:center;position:relative;margin:11px 0 8px;color:#9e875b;font-size:.72rem;font-weight:900;letter-spacing:.12em}
+.playoff-vs::before,.playoff-vs::after{content:"";position:absolute;top:50%;width:36%;height:1px;background:#cabd9f}
+.playoff-vs::before{left:0}.playoff-vs::after{right:0}
+.playoff-advance{display:flex;align-items:center;gap:12px;text-align:center;justify-content:center;margin:12px 0;color:#8f7446;font-size:.69rem;font-weight:900;letter-spacing:.1em}
+.playoff-advance span{height:1px;background:#b9aa8b;flex:1;max-width:180px}
+.playoff-advance b{font-size:1.2rem;display:block;line-height:1.4;color:#a28a5a}
+.playoff-super-bowl{border:2px solid #a28a5a;border-radius:20px;background:linear-gradient(160deg,#f8eed9,#fefbf5);padding:21px 19px 23px;box-shadow:0 12px 28px rgba(94,71,34,.1);text-align:center}
+.playoff-trophy{font-size:1.65rem;line-height:1.1;margin-bottom:5px}
+.playoff-super-title{font-weight:950;font-size:1.17rem;letter-spacing:.05em;color:#282019}
+.playoff-super-sub{margin:6px 0 20px;font-size:.81rem;line-height:1.4;color:#726554}
+.playoff-super-choices{max-width:610px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:12px;text-align:left}
+.playoff-super-choices .playoff-vs{align-self:end;margin:0 0 15px}
+.playoff-super-choices .playoff-vs::before,.playoff-super-choices .playoff-vs::after{display:none}
+.playoff-action{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:18px 2px 6px}
+.playoff-progress{font-weight:800;font-size:.87rem;color:#635747;margin-right:auto}
+.playoff-save{min-width:162px}
+.playoff-unsaved{width:100%;font-size:.8rem;color:#9b5325;font-weight:800}
+.playoff-locked{font-size:.87rem;color:#756954;font-weight:800}
+.playoff-action>.tiny{width:100%;line-height:1.45}
+@media(max-width:640px){
+  .playoff-hero{padding:15px 13px}.playoff-hero .title{font-size:1.38rem}
+  .playoff-intro{font-size:.83rem}.playoff-scoring span{font-size:.68rem}
+  .playoff-conferences{grid-template-columns:1fr;gap:10px}
+  .playoff-conference{padding:14px}.playoff-conf-heading{margin-bottom:12px}
+  .playoff-select{min-height:47px;font-size:.88rem}
+  .playoff-super-choices{grid-template-columns:1fr;gap:7px}
+  .playoff-super-choices .playoff-vs{margin:2px 0;text-align:center}
+  .playoff-super-bowl{padding:17px 13px}
+  .playoff-save{width:100%}.playoff-action{gap:10px}
+  .playoff-step-heading{margin-top:18px}
+}
